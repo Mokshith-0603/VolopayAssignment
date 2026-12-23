@@ -1,0 +1,14 @@
+.git
+.npm-cache
+.qodo
+.codex
+.agents
+node_modules
+.next
+.env*
+*.log
+*.tsbuildinfo
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
