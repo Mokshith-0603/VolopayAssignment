@@ -2,7 +2,7 @@
   "name": "wegovroom",
   "version": "0.1.0",
   "private": true,
-  "overrides": { "postcss": "^8.5.23", "sharp": "^0.35.5" },
+  "overrides": { "postcss": "^8.5.23", "sharp": "^0.35.5", "jwks-rsa": { "jose": "^5.10.0" } },
   "engines": {
     "node": "24.x"
   },
