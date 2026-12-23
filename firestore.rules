@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isDriver() {
+      return isSignedIn() && request.auth.token.get('driver', false) == true;
+    }
+
+    function validSharedBooking() {
+      let b = request.resource.data;
+      let r = get(/databases/$(database)/documents/rides/$(b.rideId)).data;
+      let after = getAfter(/databases/$(database)/documents/rides/$(b.rideId)).data;
+      return b.bookingType == 'SHARED' && b.status == 'CONFIRMED'
+        && b.hostId == r.hostId && b.hostId != request.auth.uid
+        && b.seatCount is int && b.seatCount > 0
+        && r.status == 'PUBLISHED' && r.availableSeats >= b.seatCount
+        && b.baseAmountPaise == r.pricePerSeatPaise * b.seatCount
+        && b.platformFeePaise == (r.pricePerSeatPaise == 0 ? 0 : 500 * b.seatCount)
+        && b.totalAmountPaise == b.baseAmountPaise + b.platformFeePaise
+        && after.lastBookingId == b.bookingId
+        && after.availableSeats == r.availableSeats - b.seatCount;
+    }
+
+    function validSeatChange(rideId) {
+      let id = request.resource.data.lastBookingId;
+      let path = /databases/$(database)/documents/bookings/$(id);
+      let after = getAfter(path).data;
+      let delta = request.resource.data.availableSeats - resource.data.availableSeats;
+      return after.rideId == rideId && after.hostId == resource.data.hostId
+        && (after.userId == request.auth.uid || after.hostId == request.auth.uid)
+        && ((delta < 0 && !exists(path) && after.userId == request.auth.uid
+          && after.status == 'CONFIRMED' && delta == -after.seatCount
+          && resource.data.status == 'PUBLISHED'
+          && request.resource.data.status == (request.resource.data.availableSeats == 0 ? 'FULL' : 'PUBLISHED'))
+        || (delta > 0 && get(path).data.status == 'CONFIRMED'
+          && after.status == 'CANCELLED' && delta == after.seatCount
+          && request.resource.data.status == (resource.data.status == 'FULL' ? 'PUBLISHED' : resource.data.status)));
+    }
+
+    // Profiles contain private contact details and are readable only by their owner.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow delete: if false;
+    }
+
+    // Published rides are publicly readable so visitors can browse without signing in.
+    // Hosts can create/update/cancel their own rides. Seat count updates occur in
+    // Firestore transactions during booking/cancellation.
+    match /rides/{rideId} {
+      allow read: if resource.data.status in ['PUBLISHED', 'FULL'] || isOwner(resource.data.hostId);
+      allow create: if isSignedIn()
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.totalSeats > 0
+        && request.resource.data.availableSeats >= 0
+        && request.resource.data.availableSeats <= request.resource.data.totalSeats;
+      allow update: if isSignedIn() && (
+        (resource.data.hostId == request.auth.uid
+          && request.resource.data.hostId == resource.data.hostId
+          && request.resource.data.availableSeats == resource.data.availableSeats
+          && request.resource.data.totalSeats == resource.data.totalSeats)
+        || (
+          // Allow transactional seat reservation/cancellation by authenticated users
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['availableSeats', 'updatedAt', 'status', 'lastBookingId'])
+          && request.resource.data.availableSeats >= 0
+          && request.resource.data.availableSeats <= resource.data.totalSeats
+          && validSeatChange(rideId)
+        )
+      );
+      allow delete: if false;
+    }
+
+    // Ride drafts are strictly private to their owner (both WEBSITE and CLAUDE_MCP sources).
+    match /rideDrafts/{draftId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if isSignedIn() && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Bookings are visible only to the passenger or the ride host.
+    match /bookings/{bookingId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || resource.data.hostId == request.auth.uid
+        || (isDriver() && resource.data.bookingType == 'PRIVATE' && resource.data.status == 'PENDING')
+      );
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid
+        && request.resource.data.bookingId == bookingId
+        && ((request.resource.data.bookingType == 'PRIVATE'
+          && request.resource.data.hostId == null && request.resource.data.status == 'PENDING')
+          || validSharedBooking());
+      allow update: if isSignedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.status == 'CANCELLED'
+        && resource.data.status in ['PENDING', 'CONFIRMED'] && (
+        resource.data.userId == request.auth.uid
+        || resource.data.hostId == request.auth.uid
+      ) && (resource.data.bookingType != 'SHARED'
+        || (getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.lastBookingId == bookingId
+          && getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.availableSeats
+            == get(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.availableSeats + resource.data.seatCount));
+      allow update: if isDriver() && resource.data.bookingType == 'PRIVATE'
+        && resource.data.status == 'PENDING' && resource.data.hostId == null
+        && request.resource.data.status == 'CONFIRMED'
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostId', 'hostName', 'status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Vehicles belong to their owners.
+    match /vehicles/{vehicleId} {
+      allow read: if isOwner(resource.data.ownerId);
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isOwner(resource.data.ownerId) && request.resource.data.ownerId == resource.data.ownerId;
+      allow delete: if isOwner(resource.data.ownerId);
+    }
+
+    // Notifications are private to the recipient.
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isOwner(request.resource.data.userId);
+      allow update: if isOwner(resource.data.userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // MCP Connections are private to their owner.
+    match /mcpConnections/{connectionId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if false;
+      allow update: if isOwner(resource.data.userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revokedAt'])
+        && request.resource.data.revokedAt is string;
+      allow delete: if false;
+    }
+  }
+}
