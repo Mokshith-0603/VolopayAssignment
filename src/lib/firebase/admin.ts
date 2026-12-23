@@ -42,6 +42,7 @@ export function getAdminApp(): App | null {
     },
     'wegovroom-admin'
   );
+  getFirestore(adminApp).settings({ ignoreUndefinedProperties: true });
   return adminApp;
 }
 

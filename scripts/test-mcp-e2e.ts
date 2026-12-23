@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 const BASE = process.env.TEST_BASE_URL || 'http://localhost:3000';
 
 async function main() {
+  assert.ok(process.env.TEST_FIREBASE_ID_TOKEN, 'Set TEST_FIREBASE_ID_TOKEN to a real signed-in test user token.');
   // 1. Check logo asset is served
   const logoRes = await fetch(`${BASE}/logo.jpeg`);
   assert.equal(logoRes.status, 200, 'Logo asset /logo.jpeg should be served with 200');
@@ -66,7 +67,7 @@ async function main() {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      uid: 'e2e_test_user',
+      idToken: process.env.TEST_FIREBASE_ID_TOKEN,
       email: 'e2e@wegovroom.example',
       name: 'E2E Tester',
       clientId: regJson.client_id,
@@ -85,6 +86,8 @@ async function main() {
       grant_type: 'authorization_code',
       code,
       code_verifier: verifier,
+      client_id: regJson.client_id,
+      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
     }),
   });
   assert.equal(tokenRes.status, 200);
@@ -181,7 +184,24 @@ async function main() {
     `✓ MCP tools/call get_private_ride_quotes returned ${quotePayload.quotes.length} vehicle quotes (${quotePayload.distanceKm} km, ${quotePayload.distanceSource})`
   );
 
-  console.log('\n🎉 ALL 10 LIVE END-TO-END MCP & OAUTH 2.1 TESTS PASSED!');
+  const draftRes = await fetch(`${BASE}/api/mcp`, {
+    method: 'POST', headers: mcpHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: {
+      name: 'create_pool_ride_draft', arguments: {
+        pickupLocation: 'Koramangala, Bengaluru', destinationLocation: 'Whitefield, Bengaluru',
+        departureDate: '2026-12-25', departureTime: '17:00', availableSeats: 3,
+        pricePerSeat: 100, description: 'Submission demo: edit this draft before publishing.',
+      },
+    } }),
+  });
+  assert.equal(draftRes.status, 200);
+  const draftJson = await draftRes.json();
+  assert.ok(!draftJson.result.isError, 'Draft tool must persist successfully');
+  const draft = JSON.parse(draftJson.result.content[0].text);
+  assert.equal(draft.success, true);
+  assert.ok(draft.editUrl.includes('/my-rides/drafts/'));
+  console.log('MCP created a real editable Firestore ride draft.');
+  console.log('All 11 live OAuth/MCP checks passed.');
 }
 
 main().catch((err) => {
