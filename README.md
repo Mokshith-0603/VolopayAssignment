@@ -1,5 +1,9 @@
 # WeGoVroom
 
+Live: https://volopayassignment-seven.vercel.app · [Submission and demo steps](./SUBMISSION.md)
+
+Use Node.js 24 and `npm ci` for reproducible installation.
+
 **Ride Together. Go Further.** — Your complete everyday mobility platform.
 
 WeGoVroom combines **private ride booking** (Uber/Ola-inspired), **community ride pooling** (seat sharing & expense splitting), and a genuine **remote Claude MCP integration** backed by **Firebase Authentication & Cloud Firestore** — with **zero embedded AI or AI API keys** inside the application.
